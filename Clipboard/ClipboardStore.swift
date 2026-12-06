@@ -45,6 +45,8 @@ enum ClipboardStore {
         try? fm.createDirectory(at: itemsDir, withIntermediateDirectories: true)
         try? fm.createDirectory(at: thumbsDir, withIntermediateDirectories: true)
         _ = load()
+        // Trim to current unified limit (e.g. after upgrade from split text/image caps).
+        enforceLimits()
     }
 
     static func allItems() -> [Item] {
@@ -302,7 +304,7 @@ enum ClipboardStore {
         for d in doomed { removeFiles(for: d) }
     }
 
-    /// Apply current text/image retention settings (e.g. after Settings change).
+    /// Apply current history retention settings (e.g. after Settings change).
     static func applyLimits() {
         enforceLimits()
     }
@@ -377,31 +379,21 @@ enum ClipboardStore {
         var items = loadUnlocked()
         var changed = false
 
-        // Text count (unpinned).
-        var unpinnedText = items.indices.filter { !items[$0].pinned && items[$0].kind == .text }
-        while unpinnedText.count > Settings.clipboardTextLimit {
-            let idx = unpinnedText.removeLast()
+        // Unified unpinned count: drop oldest lastUsedAt first (text and image equal).
+        var unpinned = items.indices.filter { !items[$0].pinned }
+        while unpinned.count > Settings.clipboardHistoryLimit {
+            guard let idx = unpinned.min(by: {
+                items[$0].lastUsedAt < items[$1].lastUsedAt
+            }) else { break }
             let doomed = items.remove(at: idx)
             removeFiles(for: doomed)
             thumbCache.removeValue(forKey: doomed.id)
             tipCache.removeValue(forKey: doomed.id)
             changed = true
-            unpinnedText = items.indices.filter { !items[$0].pinned && items[$0].kind == .text }
+            unpinned = items.indices.filter { !items[$0].pinned }
         }
 
-        // Image count (unpinned).
-        var unpinnedImg = items.indices.filter { !items[$0].pinned && items[$0].kind == .image }
-        while unpinnedImg.count > Settings.clipboardImageLimit {
-            let idx = unpinnedImg.removeLast()
-            let doomed = items.remove(at: idx)
-            removeFiles(for: doomed)
-            thumbCache.removeValue(forKey: doomed.id)
-            tipCache.removeValue(forKey: doomed.id)
-            changed = true
-            unpinnedImg = items.indices.filter { !items[$0].pinned && items[$0].kind == .image }
-        }
-
-        // Image disk budget: drop unpinned images with oldest lastUsedAt first.
+        // Silent image disk budget: drop unpinned images with oldest lastUsedAt first.
         func imageBytes(_ list: [Item]) -> Int {
             list.filter { $0.kind == .image && !$0.pinned }.map(\.byteLength).reduce(0, +)
         }

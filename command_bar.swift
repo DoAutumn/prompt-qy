@@ -140,15 +140,26 @@ enum Settings {
 
     /// Poll interval for pasteboard `changeCount` (seconds).
     static var clipboardCheckInterval: TimeInterval { 0.5 }
-    /// Max unpinned text clips retained.
-    static var clipboardTextLimit: Int {
-        get { let v = d.integer(forKey: "clipboardTextLimit"); return v > 0 ? v : 100 }
-        set { d.set(newValue, forKey: "clipboardTextLimit") }
+    /// Max unpinned clips retained (text + image, mixed).
+    static var clipboardHistoryLimit: Int {
+        get {
+            migrateClipboardHistoryLimitIfNeeded()
+            let v = d.integer(forKey: "clipboardHistoryLimit")
+            return v > 0 ? v : 50
+        }
+        set { d.set(newValue, forKey: "clipboardHistoryLimit") }
     }
-    /// Max unpinned image clips retained.
-    static var clipboardImageLimit: Int {
-        get { let v = d.integer(forKey: "clipboardImageLimit"); return v > 0 ? v : 20 }
-        set { d.set(newValue, forKey: "clipboardImageLimit") }
+
+    /// One-shot: drop legacy text/image split keys; always start unified at 50.
+    private static func migrateClipboardHistoryLimitIfNeeded() {
+        let key = "clipboardHistoryLimitMigrated"
+        guard !d.bool(forKey: key) else { return }
+        d.removeObject(forKey: "clipboardTextLimit")
+        d.removeObject(forKey: "clipboardImageLimit")
+        if d.object(forKey: "clipboardHistoryLimit") == nil {
+            d.set(50, forKey: "clipboardHistoryLimit")
+        }
+        d.set(true, forKey: key)
     }
     /// Soft cap on unpinned image payload bytes on disk (~200 MB).
     static var clipboardImageDiskBudget: Int { 200 * 1024 * 1024 }

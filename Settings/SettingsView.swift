@@ -74,23 +74,17 @@ private struct GeneralSettingsTab: View {
 private struct ClipboardSettingsTab: View {
     @ObservedObject var model: SettingsFormModel
 
-    private static let textLimitOptions = [20, 50, 100, 200, 500]
-    private static let imageLimitOptions = [10, 20, 50, 100]
+    private static let historyLimitOptions = [20, 50, 100, 200, 500]
 
     var body: some View {
         Form {
             Section("历史") {
-                Picker("文字历史", selection: $model.clipboardTextLimit) {
-                    ForEach(Self.textLimitOptions, id: \.self) { n in
+                Picker("条数", selection: $model.clipboardHistoryLimit) {
+                    ForEach(Self.historyLimitOptions, id: \.self) { n in
                         Text("\(n) 条").tag(n)
                     }
                 }
-                Picker("图片历史", selection: $model.clipboardImageLimit) {
-                    ForEach(Self.imageLimitOptions, id: \.self) { n in
-                        Text("\(n) 条").tag(n)
-                    }
-                }
-                Text("图片原图落盘，列表仅缩略图。固定项不计入条数上限；「清空」不会去掉固定项（需 ⌘⌫ 或清空全部）。")
+                Text("文字与图片共用一条历史；图片原图落盘，列表仅缩略图。固定项不计入条数上限；「清空」不会去掉固定项（需 ⌘⌫ 或清空全部）。")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
@@ -110,8 +104,7 @@ private struct ClipboardSettingsTab: View {
         }
         .formStyle(.grouped)
         .padding(12)
-        .onChange(of: model.clipboardTextLimit) { _ in model.commitClipboardLimits() }
-        .onChange(of: model.clipboardImageLimit) { _ in model.commitClipboardLimits() }
+        .onChange(of: model.clipboardHistoryLimit) { _ in model.commitClipboardLimits() }
     }
 }
 
@@ -174,8 +167,7 @@ private struct ShortcutRow: View {
 final class SettingsFormModel: ObservableObject {
     let onChange: () -> Void
 
-    @Published var clipboardTextLimit: Int
-    @Published var clipboardImageLimit: Int
+    @Published var clipboardHistoryLimit: Int
     @Published var phrasesText: String
     @Published var excludesText: String
     @Published var screenshotDisplayPath: String
@@ -193,8 +185,7 @@ final class SettingsFormModel: ObservableObject {
 
     init(onChange: @escaping () -> Void) {
         self.onChange = onChange
-        clipboardTextLimit = Settings.clipboardTextLimit
-        clipboardImageLimit = Settings.clipboardImageLimit
+        clipboardHistoryLimit = Settings.clipboardHistoryLimit
         phrasesText = Settings.quickPhrases.joined(separator: "\n")
         excludesText = Settings.notesExcludeDirs.joined(separator: "\n")
         screenshotDisplayPath = ScreenshotLocation.displayPath
@@ -208,8 +199,7 @@ final class SettingsFormModel: ObservableObject {
         // Settings (show → reload) silently drops in-progress edits.
         flushCommitExcludes()
         suppressCommit = true
-        clipboardTextLimit = Settings.clipboardTextLimit
-        clipboardImageLimit = Settings.clipboardImageLimit
+        clipboardHistoryLimit = Settings.clipboardHistoryLimit
         phrasesText = Settings.quickPhrases.joined(separator: "\n")
         excludesText = Settings.notesExcludeDirs.joined(separator: "\n")
         screenshotDisplayPath = ScreenshotLocation.displayPath
@@ -221,8 +211,7 @@ final class SettingsFormModel: ObservableObject {
 
     func commitClipboardLimits() {
         guard !suppressCommit else { return }
-        Settings.clipboardTextLimit = clipboardTextLimit
-        Settings.clipboardImageLimit = clipboardImageLimit
+        Settings.clipboardHistoryLimit = clipboardHistoryLimit
         ClipboardStore.applyLimits()
         onChange()
     }
