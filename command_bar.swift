@@ -2383,6 +2383,11 @@ private final class NotesSearchField: NSTextField {
         lastSize = size
         invalidateIntrinsicContentSize()
         onContentSizeMayChange?()
+        // Window-key can focus this field before showAndFocus's deferred
+        // activation. Attach IME here so the first 拼音 keys compose instead
+        // of landing as Latin / getting lost.
+        (currentEditor() as? NSTextView)?.inputContext?.activate()
+        NSTextInputContext.current?.activate()
     }
 
     override func textDidEndEditing(_ notification: Notification) {
@@ -2763,6 +2768,8 @@ final class NotesSearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSourc
     private var hits: [NoteHit] = []
     private var searchWork: DispatchWorkItem?
     private var searchGeneration = 0
+    /// Local + global mouse-down monitors so a click outside dismisses like Spotlight.
+    private var outsideClickMonitors: [Any] = []
     /// Jump text tied to the load that produced the current document.
     private var pendingJump: (token: Int, text: String?)?
     private var loadToken = 0
@@ -2870,6 +2877,7 @@ final class NotesSearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSourc
     }
 
     private func hidePanel() {
+        stopOutsideClickMonitor()
         // End editing so NotesSearchField.isEditing / lastSize reset; otherwise
         // a later `stringValue = ""` is ignored while isEditing stays true.
         if searchField.currentEditor() != nil {
@@ -2886,12 +2894,109 @@ final class NotesSearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSourc
             guard resolveDirtyIfNeeded() else { return }
             leaveEditMode(showPreviewAfter: false)
         }
+        stopOutsideClickMonitor()
         if searchField.currentEditor() != nil {
             endEditing(for: searchField)
         }
         makeFirstResponder(nil)
         releasePreviewResources()
         super.orderOut(sender)
+    }
+
+    /// Spotlight dismisses on a click outside its chrome. Alerts and IME
+    /// candidate windows sit outside our frame too — those clicks must not
+    /// close the panel.
+    private func startOutsideClickMonitor() {
+        stopOutsideClickMonitor()
+        let mask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        if let local = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] event in
+            self?.handlePossibleOutsideClick(event)
+            return event
+        }) {
+            outsideClickMonitors.append(local)
+        }
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] event in
+            self?.handlePossibleOutsideClick(event)
+        }) {
+            outsideClickMonitors.append(global)
+        }
+    }
+
+    private func stopOutsideClickMonitor() {
+        outsideClickMonitors.forEach(NSEvent.removeMonitor)
+        outsideClickMonitors.removeAll()
+    }
+
+    private func handlePossibleOutsideClick(_ event: NSEvent) {
+        guard isVisible else { return }
+        // ⌘N / dirty / save alerts are separate windows; let them finish.
+        if NSApp.modalWindow != nil || isPresentingNewNote { return }
+        let screenPoint = Self.screenPoint(for: event)
+        if frame.contains(screenPoint) { return }
+        if clickHitsProtectedChrome(at: screenPoint) { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.isVisible else { return }
+            self.requestClose()
+        }
+    }
+
+    private static func screenPoint(for event: NSEvent) -> NSPoint {
+        if let window = event.window {
+            return window.convertToScreen(
+                NSRect(origin: event.locationInWindow, size: .zero)
+            ).origin
+        }
+        return NSEvent.mouseLocation
+    }
+
+    /// Clicks on IME candidate palettes (often hosted in-process on modern
+    /// macOS) must not dismiss the panel.
+    private func clickHitsProtectedChrome(at screenPoint: NSPoint) -> Bool {
+        for win in NSApp.windows where win !== self && win.isVisible {
+            guard win.frame.contains(screenPoint) else { continue }
+            if win.isModalPanel || NSApp.modalWindow === win { return true }
+            let cls = String(describing: type(of: win)).lowercased()
+            if cls.contains("candidate") || cls.contains("imk") { return true }
+            // System Pinyin candidate strip is a short overlay owned by us.
+            if win.frame.height <= 80 { return true }
+        }
+        return Self.isInputMethodWindow(at: screenPoint)
+    }
+
+    /// Candidate palettes belong to the IME process and sit outside the panel.
+    private static func isInputMethodWindow(at screenPoint: NSPoint) -> Bool {
+        let primary = NSScreen.screens.first(where: { $0.frame.origin == .zero })
+            ?? NSScreen.main
+        guard let primary else { return false }
+        let cgPoint = CGPoint(x: screenPoint.x, y: primary.frame.maxY - screenPoint.y)
+        let opts: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+        guard let info = CGWindowListCopyWindowInfo(opts, kCGNullWindowID) as? [[String: Any]] else {
+            return false
+        }
+        let ourPID = pid_t(ProcessInfo.processInfo.processIdentifier)
+        for window in info {
+            guard let boundsDict = window[kCGWindowBounds as String] as? [String: CGFloat],
+                  let x = boundsDict["X"], let y = boundsDict["Y"],
+                  let w = boundsDict["Width"], let h = boundsDict["Height"]
+            else { continue }
+            let rect = CGRect(x: x, y: y, width: w, height: h)
+            guard rect.contains(cgPoint) else { continue }
+            let pid = pid_t((window[kCGWindowOwnerPID as String] as? Int) ?? 0)
+            if pid == ourPID { return false }
+            let owner = ((window[kCGWindowOwnerName as String] as? String) ?? "").lowercased()
+            let name = ((window[kCGWindowName as String] as? String) ?? "").lowercased()
+            return Self.looksLikeInputMethodOwner(owner) || Self.looksLikeInputMethodOwner(name)
+        }
+        return false
+    }
+
+    private static func looksLikeInputMethodOwner(_ value: String) -> Bool {
+        let tokens = [
+            "inputmethod", "input method", "scim", "imk",
+            "cursoruiviewservice", "textinput", "sogou", "baidu",
+            "rime", "squirrel", "weasel"
+        ]
+        return tokens.contains { value.contains($0) }
     }
 
     /// Drop edit resources while the panel is hidden.
@@ -2988,6 +3093,7 @@ final class NotesSearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSourc
         if !isVisible { center() }
         makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        startOutsideClickMonitor()
 
         // Already editing: re-summon must not clear the query / tear down the
         // session (in-flight runSearch("") used to wipe unsaved work).
@@ -3018,11 +3124,24 @@ final class NotesSearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSourc
         // Defer first-responder + input-context activation to the next turn;
         // synchronous focus on cold launch often eats the first 拼音 letter.
         DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
+            guard let self, self.isVisible, self.paneMode != .edit else { return }
+            let restored = self.searchField.stringValue
             self.makeFirstResponder(self.searchField)
             (self.searchField.currentEditor() as? NSTextView)?.inputContext?.activate()
             NSTextInputContext.current?.activate()
-            self.searchField.currentEditor()?.selectAll(nil)
+            let editor = self.searchField.currentEditor()
+            let visible = editor?.string ?? restored
+            // Select-all only the restored session query. If the user already
+            // typed or committed while this turn was pending, selecting all
+            // would make the next Space replace the 上屏 text.
+            if visible == restored {
+                editor?.selectAll(nil)
+            }
+            // Catch a commit whose change notification landed before search
+            // was armed, or whose debounce was cancelled by hide/re-show.
+            if self.searchField.stringValue != self.currentQuery {
+                self.scheduleCommittedSearch(immediate: true)
+            }
             self.updateSearchPlaceholder()
         }
     }
@@ -3313,11 +3432,25 @@ final class NotesSearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSourc
         // Leave edit (⌘E) before typing a new query.
         guard paneMode != .edit else { return }
         // Width refresh is already handled in NotesSearchField.textDidChange.
-        let q = searchField.stringValue
+        // `stringValue` is committed text only — 拼音 composition does not
+        // reach here, which is the intended "search after 上屏" behaviour.
+        scheduleCommittedSearch()
+    }
+
+    /// Debounced search of committed field text. Reads `stringValue` when the
+    /// work item fires so a late IME commit is not searched as a stale query.
+    private func scheduleCommittedSearch(immediate: Bool = false) {
         searchWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.runSearch(q) }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.isVisible, self.paneMode != .edit else { return }
+            self.runSearch(self.searchField.stringValue)
+        }
         searchWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
+        if immediate {
+            DispatchQueue.main.async(execute: work)
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
+        }
     }
 
     private func updateSearchPlaceholder() {
@@ -3341,6 +3474,14 @@ final class NotesSearchPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSourc
         }
         if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
             requestClose(); return true
+        }
+        // Field editor turns Return into insertNewline and ends editing.
+        // If 上屏 did not start a search, Return must still run the committed
+        // query — and must not end editing, or the next Space replaces it.
+        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            searchWork?.cancel()
+            runSearch(searchField.stringValue)
+            return true
         }
         return false
     }
